@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="assets/css/style.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -69,7 +69,7 @@
                 <span class="cycle-sep">›</span>
                 <span id="stepDetect" class="cycle-node">02 SENSOR</span>
                 <span class="cycle-sep">›</span>
-                <span id="stepCut" class="cycle-node">03 WIPER 3S</span>
+                <span id="stepCut" class="cycle-node">03 WIPER 100MS</span>
               </div>
 
               <div id="cutProgressWrap" class="cut-meter hidden">
@@ -113,7 +113,7 @@
                 <span class="engraved-tag mono">STOP</span>
               </div>
 
-              <button id="btnStop" class="hw-button stop" type="button" aria-label="Stop Mesin">
+              <button id="btnStop" class="hw-button stop" type="button" aria-label="Stop Mesin" disabled>
                 <span class="hw-collar">
                   <span class="hw-boot">
                     <span class="hw-plunger">
@@ -146,7 +146,7 @@
           <span class="ann-led"></span>
           <div class="ann-info">
             <span class="ann-name">Motor AC</span>
-            <span class="ann-port mono">CH-2 • JEDA 3D</span>
+            <span class="ann-port mono">CH-2 • JEDA 1.5D</span>
           </div>
           <span id="acBadge" class="ann-state mono off">MATI</span>
         </div>
@@ -172,6 +172,6 @@
     </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="assets/js/app.js"></script>
 </body>
 </html>

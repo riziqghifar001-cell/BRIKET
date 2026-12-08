@@ -1,47 +1,39 @@
-﻿#include <WiFi.h>
+#include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
+#include "config.h"
 
 // =========================================================
-// 1. KONFIGURASI WIFI & SUPABASE (SESUAIKAN DENGAN PUNYAMU)
+// 1. KONFIGURASI WIFI & SUPABASE
 // =========================================================
-const char* WIFI_SSID         = "NAMA_WIFI_KAMU";
-const char* WIFI_PASS         = "PASSWORD_WIFI_KAMU";
 const char* SUPABASE_URL      = "https://ejfftyrdmcrdkqvxxhxy.supabase.co";
 const char* SUPABASE_ANON_KEY = "sb_publishable_Zf7P8fH6ULcn2ll90UVMBA_IG7umqkn";
 
 // =========================================================
-// 2. KONFIGURASI PIN HARDWARE ESP32 (SESUAIKAN WIRING PCB)
+// 2. KONFIGURASI PIN HARDWARE ESP32
 // =========================================================
-#define PIN_RELAY_WIPER   26   // Relay CH-1: Motor Pemotong Wiper
-#define PIN_RELAY_AC      27   // Relay CH-2: Kontaktor / Motor AC Ekstruder
-#define PIN_SENSOR_PROX   34   // Sensor Proximity (INPUT_PULLUP jika NPN, atau eksternal pull-up)
-#define PIN_EMERGENCY     35   // Saklar Push-Lock Darurat
-#define PIN_BUZZER        25   // Buzzer Alarm Darurat
-#define PIN_BTN_START     32   // Tombol Fisik START (opsional, aktif LOW ke GND)
-#define PIN_BTN_STOP      33   // Tombol Fisik STOP  (opsional, aktif LOW ke GND)
+#define PIN_RELAY_WIPER   25   // Relay 1 (CH-1): Motor Pemotong Wiper
+#define PIN_RELAY_AC      26   // Relay 2 (CH-2): Kontaktor / Motor AC Ekstruder
+#define PIN_SENSOR_PROX   18   // Sensor E18-D80NK NPN (INPUT_PULLUP)
+#define PIN_EMERGENCY     33   // Saklar Push-Lock Darurat ke GND (INPUT_PULLUP)
+#define PIN_BUZZER        14   // Buzzer Alarm Darurat & Indikator Deteksi
+#define PIN_BTN_START     27   // Tombol Fisik START (aktif LOW ke GND)
+#define PIN_BTN_STOP      32   // Tombol Fisik STOP  (aktif LOW ke GND)
 
-// Ubah ke false jika modul relay aktif HIGH
 #define RELAY_ACTIVE_LOW  true
-
-// Logika input sensor & tombol darurat:
-// true  = aktif saat sinyal LOW (misal sensor NPN / saklar ke GND)
-// false = aktif saat sinyal HIGH
 #define PROX_ACTIVE_LOW   true
 #define EMERG_ACTIVE_LOW  true
 
 // =========================================================
 // 3. PARAMETER TIMING PROSES BRIKET
 // =========================================================
-const unsigned long CUT_PAUSE_MS      = 3000;  // Motor AC jeda 3 detik saat potong
-const unsigned long WIPER_RUN_MS      = 1500;  // Durasi relay wiper aktif (1x putaran pisau)
-const unsigned long PROX_DEBOUNCE_MS  = 50;    // Filter noise induktif motor AC pada sensor
-const unsigned long SYNC_INTERVAL_MS  = 1500;  // Interval sinkronisasi rutin ke Supabase
+const unsigned long CUT_PAUSE_MS      = 1500;
+const unsigned long WIPER_RUN_MS      = 100;
+const unsigned long PROX_DEBOUNCE_MS  = 50;
+const unsigned long SYNC_INTERVAL_MS  = 1500;
+const unsigned long DETECT_BEEP_MS    = 120;
 
-// =========================================================
-// VARIABEL GLOBAL & SINKRONISASI ANTAR-CORE
-// =========================================================
 enum MachineState {
   STATE_STOPPED,
   STATE_RUNNING,
@@ -60,13 +52,11 @@ volatile bool emergencyActive      = false;
 volatile bool syncImmediate        = true;
 
 unsigned long cutStartMs           = 0;
+unsigned long detectBeepUntilMs    = 0;
 bool proxLatched                   = false;
 unsigned long lastProxChangeMs     = 0;
 bool lastRawProx                   = false;
 
-// =========================================================
-// HELPER AKTUATOR & NVS
-// =========================================================
 void setRelay(uint8_t pin, bool on) {
   if (RELAY_ACTIVE_LOW) {
     digitalWrite(pin, on ? LOW : HIGH);
@@ -94,7 +84,6 @@ void applyOutputs(MachineState st, unsigned long now) {
     ch2AcOn    = false;
     setRelay(PIN_RELAY_WIPER, false);
     setRelay(PIN_RELAY_AC, false);
-    // Buzzer cepat (150ms ON / 150ms OFF)
     digitalWrite(PIN_BUZZER, ((now / 150) % 2 == 0) ? HIGH : LOW);
   } else if (st == STATE_CUTTING) {
     ch2AcOn = false;
@@ -103,19 +92,19 @@ void applyOutputs(MachineState st, unsigned long now) {
     bool wiperShouldRun = (now - cutStartMs) < WIPER_RUN_MS;
     ch1WiperOn = wiperShouldRun;
     setRelay(PIN_RELAY_WIPER, wiperShouldRun);
-    digitalWrite(PIN_BUZZER, LOW);
+    digitalWrite(PIN_BUZZER, (now < detectBeepUntilMs) ? HIGH : LOW);
   } else if (st == STATE_RUNNING) {
     ch1WiperOn = false;
     ch2AcOn    = true;
     setRelay(PIN_RELAY_WIPER, false);
     setRelay(PIN_RELAY_AC, true);
-    digitalWrite(PIN_BUZZER, LOW);
+    digitalWrite(PIN_BUZZER, (now < detectBeepUntilMs) ? HIGH : LOW);
   } else {
     ch1WiperOn = false;
     ch2AcOn    = false;
     setRelay(PIN_RELAY_WIPER, false);
     setRelay(PIN_RELAY_AC, false);
-    digitalWrite(PIN_BUZZER, LOW);
+    digitalWrite(PIN_BUZZER, (now < detectBeepUntilMs) ? HIGH : LOW);
   }
 }
 
@@ -125,6 +114,7 @@ void commandStart() {
     currentState = STATE_RUNNING;
     proxLatched = false;
     syncImmediate = true;
+    Serial.println("[CMD] -> START (RUNNING)");
   }
   portEXIT_CRITICAL(&stateMux);
 }
@@ -134,6 +124,7 @@ void commandStop() {
   if (!emergencyActive && currentState != STATE_STOPPED) {
     currentState = STATE_STOPPED;
     syncImmediate = true;
+    Serial.println("[CMD] -> STOP (STOPPED)");
   }
   portEXIT_CRITICAL(&stateMux);
 }
@@ -144,11 +135,9 @@ void commandResetCount() {
   syncImmediate = true;
   portEXIT_CRITICAL(&stateMux);
   saveCountToNVS(0);
+  Serial.println("[CMD] -> RESET_CNT (count = 0)");
 }
 
-// =========================================================
-// PARSER JSON RINGAN (TANPA DEPENDENSI EKSTERNAL)
-// =========================================================
 String extractJsonField(const String& json, const String& key) {
   String pattern = "\"" + key + "\":";
   int idx = json.indexOf(pattern);
@@ -168,20 +157,31 @@ String extractJsonField(const String& json, const String& key) {
   return json.substring(idx, endIdx);
 }
 
-// =========================================================
-// TASK CORE 0: SINKRONISASI SUPABASE (NON-BLOCKING KE MESIN)
-// =========================================================
 void supabaseSyncTask(void* pvParameters) {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("[WIFI] Menghubungkan ke %s ...\n", WIFI_SSID);
 
   unsigned long lastSyncMs = 0;
+  unsigned long lastWifiLogMs = 0;
   bool initialCloudPulled = false;
 
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
+      unsigned long now = millis();
+      if (now - lastWifiLogMs > 4000) {
+        lastWifiLogMs = now;
+        Serial.printf("[WIFI] Belum terhubung (status=%d). Cek SSID/Password.\n", (int)WiFi.status());
+      }
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
+    }
+
+    static bool ipPrinted = false;
+    if (!ipPrinted) {
+      ipPrinted = true;
+      Serial.print("[WIFI] Terhubung! IP ESP32: ");
+      Serial.println(WiFi.localIP());
     }
 
     unsigned long now = millis();
@@ -199,10 +199,10 @@ void supabaseSyncTask(void* pvParameters) {
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
+    http.setTimeout(6000);
 
     String endpoint = String(SUPABASE_URL) + "/rest/v1/mesin_briket?id=eq.1";
 
-    // 1. Ambil perintah terbaru dari Web HMI (GET)
     if (http.begin(client, endpoint + "&select=count,cmd")) {
       http.addHeader("apikey", SUPABASE_ANON_KEY);
 
@@ -212,7 +212,6 @@ void supabaseSyncTask(void* pvParameters) {
         String cmdVal = extractJsonField(body, "cmd");
         String cntVal = extractJsonField(body, "count");
 
-        // Sinkronisasi counter awal dari cloud jika NVS lokal masih 0
         if (!initialCloudPulled && cntVal.length() > 0) {
           uint32_t cloudCount = (uint32_t)cntVal.toInt();
           portENTER_CRITICAL(&stateMux);
@@ -231,11 +230,14 @@ void supabaseSyncTask(void* pvParameters) {
         } else if (cmdVal == "RESET_CNT") {
           commandResetCount();
         }
+      } else {
+        Serial.printf("[SB GET] HTTP %d -> %s\n", code, http.errorToString(code).c_str());
       }
       http.end();
+    } else {
+      Serial.println("[SB GET] Gagal http.begin()");
     }
 
-    // 2. Kirim status aktual mesin & bersihkan kolom cmd -> NONE (PATCH)
     MachineState snapState;
     uint32_t snapCount;
     bool snapCh1, snapCh2, snapEmerg;
@@ -255,8 +257,7 @@ void supabaseSyncTask(void* pvParameters) {
     payload += "\"ch1_wiper\":" + String(snapCh1 ? "true" : "false") + ",";
     payload += "\"ch2_ac\":" + String(snapCh2 ? "true" : "false") + ",";
     payload += "\"emergency\":" + String(snapEmerg ? "true" : "false") + ",";
-    payload += "\"cmd\":\"NONE\",";
-    payload += "\"updated_at\":\"now()\"";
+    payload += "\"cmd\":\"NONE\"";
     payload += "}";
 
     if (http.begin(client, endpoint)) {
@@ -264,8 +265,16 @@ void supabaseSyncTask(void* pvParameters) {
       http.addHeader("Content-Type", "application/json");
       http.addHeader("Prefer", "return=minimal");
 
-      http.PATCH(payload);
+      int pCode = http.PATCH(payload);
+      if (pCode < 200 || pCode >= 300) {
+        String resp = http.getString();
+        Serial.printf("[SB PATCH] HTTP %d | %s\n", pCode, resp.c_str());
+      } else {
+        Serial.printf("[SB OK] PATCH %d | state=%s | count=%lu\n", pCode, stateToString(snapState), (unsigned long)snapCount);
+      }
       http.end();
+    } else {
+      Serial.println("[SB PATCH] Gagal http.begin()");
     }
 
     lastSyncMs = millis();
@@ -273,11 +282,10 @@ void supabaseSyncTask(void* pvParameters) {
   }
 }
 
-// =========================================================
-// SETUP & CORE 1 REAL-TIME CONTROL LOOP
-// =========================================================
 void setup() {
   Serial.begin(115200);
+  delay(200);
+  Serial.println("\n=== BRIKET PRESS ESP32 BOOT ===");
 
   pinMode(PIN_RELAY_WIPER, OUTPUT);
   pinMode(PIN_RELAY_AC, OUTPUT);
@@ -294,8 +302,8 @@ void setup() {
 
   prefs.begin("briket_nvs", false);
   briketCount = prefs.getUInt("count", 0);
+  Serial.printf("[NVS] Count awal: %lu\n", (unsigned long)briketCount);
 
-  // Jalankan task jaringan Supabase di Core 0
   xTaskCreatePinnedToCore(
     supabaseSyncTask,
     "SupabaseSync",
@@ -310,7 +318,6 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
-  // 1. Cek Saklar Darurat Push-Lock (Prioritas Tertinggi)
   bool rawEmerg = (digitalRead(PIN_EMERGENCY) == (EMERG_ACTIVE_LOW ? LOW : HIGH));
 
   portENTER_CRITICAL(&stateMux);
@@ -318,14 +325,15 @@ void loop() {
     emergencyActive = true;
     currentState = STATE_EMERGENCY;
     syncImmediate = true;
+    Serial.println("[EMERG] AKTIF -> STATE_EMERGENCY");
   } else if (!rawEmerg && emergencyActive) {
     emergencyActive = false;
     currentState = STATE_STOPPED;
     syncImmediate = true;
+    Serial.println("[EMERG] LEPAS -> STATE_STOPPED");
   }
   portEXIT_CRITICAL(&stateMux);
 
-  // 2. Cek Tombol Fisik START / STOP (Jika terpasang pada panel boks)
   if (!emergencyActive) {
     if (digitalRead(PIN_BTN_START) == LOW) {
       commandStart();
@@ -334,7 +342,6 @@ void loop() {
     }
   }
 
-  // 3. Debounce Sensor Proximity
   bool rawProx = (digitalRead(PIN_SENSOR_PROX) == (PROX_ACTIVE_LOW ? LOW : HIGH));
   if (rawProx != lastRawProx) {
     lastProxChangeMs = now;
@@ -345,7 +352,6 @@ void loop() {
     proxLatched = false;
   }
 
-  // 4. State Machine Utama Mesin Briket
   MachineState st;
   portENTER_CRITICAL(&stateMux);
   st = currentState;
@@ -355,6 +361,7 @@ void loop() {
     if (stableProx && !proxLatched) {
       proxLatched = true;
       cutStartMs = now;
+      detectBeepUntilMs = now + DETECT_BEEP_MS;
 
       uint32_t updatedCount = 0;
       portENTER_CRITICAL(&stateMux);
@@ -377,12 +384,20 @@ void loop() {
     }
   }
 
-  // 5. Terapkan Output Relay & Buzzer
   portENTER_CRITICAL(&stateMux);
   st = currentState;
   applyOutputs(st, now);
   portEXIT_CRITICAL(&stateMux);
 
+  static unsigned long lastProxPrintMs = 0;
+  if (now - lastProxPrintMs >= 500) {
+    lastProxPrintMs = now;
+    Serial.printf("[IO RAW] GPIO18=%d GPIO33=%d | state=%s | count=%lu\n",
+                  digitalRead(PIN_SENSOR_PROX),
+                  digitalRead(PIN_EMERGENCY),
+                  stateToString(st),
+                  (unsigned long)briketCount);
+  }
+
   delay(2);
 }
-

@@ -98,13 +98,19 @@
       }
     }
 
-    if (prevCount !== null && count > prevCount) {
+    if (prevCount === null) {
+      prevCount = count;
+    } else if (count > prevCount) {
       const diff = count - prevCount;
       sessionCount += diff;
       for (let i = 0; i < diff; i++) cutTimes.push(Date.now());
       triggerCounterPulse();
+      prevCount = count;
+    } else if (count < prevCount) {
+      sessionCount = 0;
+      cutTimes.length = 0;
+      prevCount = count;
     }
-    prevCount = count;
     isEmergency = emerg;
 
     renderCounterDigits(count);
@@ -146,7 +152,7 @@
       dot.classList.add('cutting');
       $('modeTag').textContent = 'MEMOTONG';
       $('statusTitle').textContent = 'Sedang Memotong Briket';
-      $('statusDesc').textContent = 'Motor AC jeda 3 detik sementara wiper memutar pisau pemotong.';
+      $('statusDesc').textContent = 'Motor AC jeda 1,5 detik sementara wiper memutar pisau pemotong.';
       stepDetect.classList.add('on-amber');
       stepCut.classList.add('on-amber');
       cutWrap.classList.remove('hidden');
@@ -182,7 +188,7 @@
 
     const acCls = ch2 ? 'on' : (st === 'CUTTING' ? 'cut' : 'off');
     $('acBadge').className = `ann-state mono ${acCls}`;
-    $('acBadge').textContent = ch2 ? 'MENYALA' : (st === 'CUTTING' ? 'JEDA 3D' : 'MATI');
+    $('acBadge').textContent = ch2 ? 'MENYALA' : (st === 'CUTTING' ? 'JEDA 1.5D' : 'MATI');
     $('cardAc').className = `ann-cell ${ch2 ? 'on-green' : (st === 'CUTTING' ? 'on-amber' : '')}`;
 
     $('wiperBadge').className = `ann-state mono ${ch1 ? 'cut' : 'off'}`;
@@ -216,6 +222,7 @@
       patch.count = 0;
       sessionCount = 0;
       prevCount = 0;
+      cutTimes.length = 0;
       renderCounterDigits(0);
       refreshMetrics();
     }
@@ -309,7 +316,6 @@
     }
   });
 
-  renderState({ state: 'STOPPED', count: 0, ch1_wiper: false, ch2_ac: false, emergency: false });
   initSupabase();
 })();
 
