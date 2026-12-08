@@ -53,6 +53,12 @@
     }
   }
 
+  function isEspResponsive() {
+    if (!dbConnected || lastEspHeartbeat <= 0) return false;
+    const age = Date.now() - lastEspHeartbeat;
+    return age >= 0 && age <= ESP_TIMEOUT_MS;
+  }
+
   function refreshMetrics() {
     const now = Date.now();
     while (cutTimes.length && now - cutTimes[0] > 60000) {
@@ -60,10 +66,13 @@
     }
     $('rateChip').textContent = `${cutTimes.length} / MNT`;
     $('sessionText').textContent = `+${sessionCount}`;
+    $('btnStart').disabled = !isEspResponsive() || isEmergency ||
+      lastKnownState === 'RUNNING' || lastKnownState === 'CUTTING';
     evaluateEspPresence();
   }
 
   setInterval(refreshMetrics, 2000);
+  refreshMetrics();
 
   function renderCounterDigits(val) {
     const clean = Math.max(0, Math.floor(val));
@@ -207,6 +216,10 @@
       alert('Koneksi Supabase belum siap. Periksa koneksi internet.');
       return;
     }
+    if (cmd === 'START' && !isEspResponsive()) {
+      alert('ESP32 tidak aktif atau heartbeat sudah kedaluwarsa. START dibatalkan.');
+      return;
+    }
     if (isEmergency && cmd !== 'RESET_CNT') return;
 
     if (cmd === 'START') {
@@ -227,17 +240,22 @@
       refreshMetrics();
     }
 
-    const { error } = await sb
+    const { data, error } = await sb
       .from(TABLE_NAME)
       .update(patch)
-      .eq('id', ROW_ID);
+      .eq('id', ROW_ID)
+      .select('id')
+      .maybeSingle();
 
-    if (error) {
-      console.error('Gagal kirim perintah ke Supabase:', error.message);
+    if (error || !data) {
+      const message = error
+        ? error.message
+        : `Baris ${TABLE_NAME} dengan id=${ROW_ID} tidak ditemukan atau tidak dapat diakses.`;
+      console.error('Gagal kirim perintah ke Supabase:', message);
       dbConnected = false;
       setConn('offline', 'ERR CMD');
       $('statusTitle').textContent = 'Gagal Kirim Perintah';
-      $('statusDesc').textContent = error.message;
+      $('statusDesc').textContent = message;
     }
   }
 
